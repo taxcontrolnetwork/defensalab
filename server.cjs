@@ -1,4 +1,4 @@
-﻿'use strict';
+'use strict';
 
 const http = require('node:http');
 const fs = require('node:fs');
@@ -227,10 +227,49 @@ async function handleAssistant(req, res) {
   const promptText = lastMsg ? (context ? `${lastMsg.content}\n\n${contextInstruction(context)}` : lastMsg.content) : '';
   const historyText = prepared.slice(0, -1).map(m => `${m.role === 'assistant' ? 'Asistente' : 'Usuario'}: ${m.content}`).join('\n');
   const fullPrompt = historyText ? `${historyText}\nUsuario: ${promptText}` : promptText;
-  const agentUrl = (process.env.OFFLINE_AGENT_URL || 'http://127.0.0.1:8001').replace(/\/+$/, '');
+  const geminiKey = (process.env.GEMINI_API_KEY || '').trim();
+  const agentUrl = (process.env.ASSISTANT_AGENT_URL || process.env.OFFLINE_AGENT_URL || '').trim().replace(/\/+$/, '');
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 90_000);
   try {
+    if (geminiKey) {
+      const model = (process.env.GEMINI_MODEL || 'gemini-2.5-flash').trim();
+      const startedAt = Date.now();
+      const upstream = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(geminiKey)}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          systemInstruction: { parts: [{ text: tutorInstructions }] },
+          contents: [{ role: 'user', parts: [{ text: fullPrompt }] }]
+        }),
+        signal: controller.signal
+      });
+      logGeminiDiagnostic(startedAt, upstream.status, upstream.ok ? 'none' : 'upstream_error');
+      if (!upstream.ok) {
+        sendJson(res, 502, {error:'El servicio de IA en la nube no respondió correctamente.'});
+        return;
+      }
+      const data = await upstream.json();
+      const parts = data && Array.isArray(data.candidates) && data.candidates[0]
+        && data.candidates[0].content && Array.isArray(data.candidates[0].content.parts)
+        ? data.candidates[0].content.parts : [];
+      const answer = parts
+        .map(part => (part && typeof part.text === 'string' ? part.text : ''))
+        .join('')
+        .trim();
+      if (!answer) {
+        sendJson(res, 502, {error:'El servicio de IA devolvió una respuesta vacía.'});
+        return;
+      }
+      sendJson(res, 200, {answer: answer.slice(0, 12_000)});
+      return;
+    }
+
+    if (!agentUrl) {
+      sendJson(res, 503, {error:'Falta configurar GEMINI_API_KEY en las variables de entorno del servidor.'});
+      return;
+    }
+
     const upstream = await fetch(`${agentUrl}/api/chat`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -238,19 +277,19 @@ async function handleAssistant(req, res) {
       signal: controller.signal
     });
     if (!upstream.ok) {
-      sendJson(res, 502, {error:'El agente local no respondi? correctamente.'});
+      sendJson(res, 502, {error:'El agente remoto no respondió correctamente.'});
       return;
     }
     const data = await upstream.json();
     const answer = typeof data.reply === 'string' ? data.reply.trim() : (typeof data.answer === 'string' ? data.answer.trim() : '');
     if (!answer) {
-      sendJson(res, 502, {error:'El agente local devolvi? una respuesta vac?a.'});
+      sendJson(res, 502, {error:'El agente remoto devolvió una respuesta vacía.'});
       return;
     }
     sendJson(res, 200, {answer: answer.slice(0, 12_000)});
   } catch (error) {
     const isTimeout = controller.signal.aborted || (error && error.name === 'AbortError');
-    sendJson(res, isTimeout ? 504 : 502, {error: isTimeout ? 'La respuesta local tard? demasiado.' : 'No se pudo conectar con el agente local en 127.0.0.1:8001.'});
+    sendJson(res, isTimeout ? 504 : 502, {error: isTimeout ? 'La respuesta tardó demasiado.' : 'No se pudo conectar con el servicio del asistente.'});
   } finally {
     clearTimeout(timeout);
   }
@@ -271,7 +310,9 @@ function createServer() {
         sendJson(res, 405, {error:'Usa GET para consultar el estado.'}, {Allow:'GET'});
         return;
       }
-      sendJson(res, 200, {configured:true, offline:true});
+      const hasGemini = Boolean((process.env.GEMINI_API_KEY || '').trim());
+      const hasAgent = Boolean((process.env.ASSISTANT_AGENT_URL || process.env.OFFLINE_AGENT_URL || '').trim());
+      sendJson(res, 200, {configured: hasGemini || hasAgent, cloud: hasGemini});
       return;
     }
     if (pathname === '/api/assistant') {
