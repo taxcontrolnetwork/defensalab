@@ -1,4 +1,4 @@
-'use strict';
+﻿'use strict';
 
 const http = require('node:http');
 const fs = require('node:fs');
@@ -362,7 +362,7 @@ if (require.main === module) {
       : error.message);
     process.exitCode = 1;
   });
-  server.listen(port, '127.0.0.1', () => {
+  server.listen(port, '0.0.0.0', () => {
     console.log(`DefensaLab disponible en http://127.0.0.1:${port}\nMantén esta ventana abierta. Ctrl+C para cerrar.`);
     if (process.argv.includes('--open') && process.platform === 'win32') {
       const { spawn } = require('node:child_process');
